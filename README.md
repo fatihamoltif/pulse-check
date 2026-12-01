@@ -36,4 +36,6 @@ confidentialite des donnees de sante.
 
 ## Documentation ( to be updated)
 
-- [ARCHITECTURE.md](ARCHITECTURE.md) - architecture (vue logique + reseau), schema et timeline des injects.
+- [architecture.md](architecture.md) - architecture (vue logique + reseau), schema et timeline des injects.
+- [ludus/](ludus/README.md) - jumeau numerique Ludus : plan d'adressage, segmentation, deploiement.
+- [cyo/](cyo/README.md) - meme jumeau au format CYO-Infra (alternative a Ludus proposee par le prof).

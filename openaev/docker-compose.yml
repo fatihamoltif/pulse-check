@@ -1,0 +1,156 @@
+# OpenAEV allege pour tester les scenarios pulse-check sur un PC (Docker Desktop).
+# Derive du docker-compose officiel (github.com/OpenAEV-Platform/docker) :
+#  - retires : XTM One (+ sa base, redis, composer), injecteurs Nmap/Nuclei
+#    (scanners reseau, inutiles ici), collecteurs Atomic Red Team et NVD ;
+#  - Elasticsearch limite a 1 Go de heap ;
+#  - ajout de Mailpit : fausse boite mail locale qui recoit les injects e-mail
+#    (rien ne part sur internet) ;
+#  - ports publies uniquement sur 127.0.0.1 (pas d'acces depuis le reseau).
+# Secrets dans .env (genere localement, jamais versionne).
+name: pulse-openaev
+
+services:
+  pgsql:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      POSTGRES_DB: openaev
+    volumes:
+      - pgsqldata:/var/lib/postgresql/data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "${POSTGRES_USER}", "-d", "openaev"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  minio:
+    image: pgsty/silo:latest
+    volumes:
+      - s3data:/data
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD}
+    command: server /data
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "mc", "ready", "local"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  rabbitmq:
+    image: rabbitmq:4.4-management
+    environment:
+      - RABBITMQ_DEFAULT_USER=${RABBITMQ_DEFAULT_USER}
+      - RABBITMQ_DEFAULT_PASS=${RABBITMQ_DEFAULT_PASS}
+      - RABBITMQ_NODENAME=rabbit01@localhost
+    volumes:
+      - type: bind
+        source: ./rabbitmq.conf
+        target: /etc/rabbitmq/rabbitmq.conf
+      - amqpdata:/var/lib/rabbitmq
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 30          # premier demarrage lent sur un PC charge
+      start_period: 60s
+
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.19.26
+    volumes:
+      - esdata:/usr/share/elasticsearch/data
+    environment:
+      - discovery.type=single-node
+      - xpack.ml.enabled=false
+      - xpack.security.enabled=false
+      - thread_pool.search.queue_size=5000
+      - "ES_JAVA_OPTS=-Xms1g -Xmx1g"
+    mem_limit: 1800m
+    restart: unless-stopped
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65536, hard: 65536 }
+    healthcheck:
+      test: curl -s http://elasticsearch:9200 >/dev/null || exit 1
+      interval: 30s
+      timeout: 10s
+      retries: 50
+
+  # Fausse boite mail : SMTP sur mailpit:1025, interface web http://localhost:8025
+  mailpit:
+    image: axllent/mailpit:latest
+    ports:
+      - "127.0.0.1:8025:8025"
+    restart: unless-stopped
+
+  openaev:
+    image: openaev/platform:latest
+    environment:
+      - OPENAEV_BASE-URL=http://localhost:8080
+      # Adresse vue par les agents du jumeau : port 8080 de gw-routeur (zone clinique),
+      # relie a ce PC par le tunnel SSH inverse (voir tunnel-openaev.sh)
+      - OPENAEV_AGENT-URL=http://10.0.10.254:8080
+      - OPENAEV_AUTH-LOCAL-ENABLE=true
+      - OPENAEV_ADMIN_EMAIL=${OPENAEV_ADMIN_EMAIL}
+      - OPENAEV_ADMIN_PASSWORD=${OPENAEV_ADMIN_PASSWORD}
+      - OPENAEV_ADMIN_TOKEN=${OPENAEV_ADMIN_TOKEN}
+      - OPENAEV_HEALTHCHECK_KEY=${OPENAEV_HEALTHCHECK_KEY}
+      - OPENAEV_ADMIN_ENCRYPTION_KEY=${OPENAEV_ADMIN_ENCRYPTION_KEY}
+      - OPENAEV_ADMIN_ENCRYPTION_SALT=${OPENAEV_ADMIN_ENCRYPTION_SALT}
+      - SPRING_DATASOURCE_URL=jdbc:postgresql://pgsql:5432/openaev
+      - SPRING_DATASOURCE_USERNAME=${POSTGRES_USER}
+      - SPRING_DATASOURCE_PASSWORD=${POSTGRES_PASSWORD}
+      - MINIO_ENDPOINT=minio
+      - MINIO_ACCESS-KEY=${MINIO_ROOT_USER}
+      - MINIO_ACCESS-SECRET=${MINIO_ROOT_PASSWORD}
+      - OPENAEV_RABBITMQ_HOSTNAME=rabbitmq
+      - OPENAEV_RABBITMQ_USER=${RABBITMQ_DEFAULT_USER}
+      - OPENAEV_RABBITMQ_PASS=${RABBITMQ_DEFAULT_PASS}
+      - ENGINE_URL=http://elasticsearch:9200
+      # Injects e-mail -> Mailpit (local, sans authentification ni TLS)
+      - SPRING_MAIL_HOST=mailpit
+      - SPRING_MAIL_PORT=1025
+      - SPRING_MAIL_USERNAME=
+      - SPRING_MAIL_PASSWORD=
+      - SPRING_MAIL_PROPERTIES_MAIL_SMTP_AUTH=false
+      - SPRING_MAIL_PROPERTIES_MAIL_SMTP_SSL_ENABLE=false
+      - SPRING_MAIL_PROPERTIES_MAIL_SMTP_STARTTLS_ENABLE=false
+      - OPENAEV_MAIL_IMAP_ENABLED=false
+      - OPENAEV_WITH-PROXY=false
+      - JAVA_OPTS=-Xmx1500m
+    ports:
+      - "127.0.0.1:8080:8080"
+    depends_on:
+      pgsql: { condition: service_healthy }
+      minio: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+      elasticsearch: { condition: service_healthy }
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://openaev:8080/api/health?health_access_key=${OPENAEV_HEALTHCHECK_KEY}"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  # Importe les techniques MITRE ATT&CK dans OpenAEV (pour relier les injects au scenario P13-H)
+  collector-mitre-attack:
+    image: openaev/collector-mitre-attack:latest
+    environment:
+      - OPENAEV_URL=http://openaev:8080
+      - OPENAEV_TOKEN=${OPENAEV_ADMIN_TOKEN}
+      - COLLECTOR_ID=3050d2a3-291d-44eb-8038-b4e7dd107436
+      - "COLLECTOR_NAME=MITRE ATT&CK"
+      - COLLECTOR_LOG_LEVEL=info
+    depends_on:
+      openaev: { condition: service_healthy }
+    restart: unless-stopped
+
+volumes:
+  pgsqldata:
+  s3data:
+  amqpdata:
+  esdata:

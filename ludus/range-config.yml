@@ -1,0 +1,464 @@
+# yaml-language-server: $schema=https://docs.ludus.cloud/schemas/range-config.json
+#
+# pulse-check - P13-H : infostealer en milieu hospitalier
+# CH Saint-Pouls - jumeau numerique (range Ludus PULSE). Voir ludus/README.md.
+#
+# Adressage : 10.<numero du range>.<VLAN>.<ip_last_octet>  (passerelle/DNS Ludus = .254)
+# Toute fleche qui change de VLAN passe par le routeur Ludus (regles `network:` en bas).
+#
+#   VLAN 5   DMZ                      SRV-RP01 (Nginx), SRV-SMTP01 (relais mail entrant)
+#   VLAN 10  Postes cliniques         PC-URG-01/02, PC-INF-01 (patient zero), PC-MED-01, PC-RAD-01
+#   VLAN 15  Postes administratifs    PC-SEC-01, PC-BDE-01
+#   VLAN 20  Identite (PIVOT)         SRV-AD01 (AD + DNS), SRV-IDP01 (Keycloak SSO + MFA)
+#   VLAN 30  Collaboratif             SRV-MAIL01, SRV-COLLAB01 (Mattermost + Nextcloud)
+#   VLAN 40  Sante (JOYAU)            SRV-DPI01 (OpenEMR), SRV-IMG01 (Orthanc + OHIF + RIS)
+#   VLAN 50  Wi-Fi BYOD               BYOD-01 (PC de garde perso, non gere)
+#   VLAN 60  Biomedical (isole)       BIO-IRM01, BIO-SCAN01 (modalites DICOM simulees)
+#   VLAN 100 Internet simule          EXT-NET01 (teletravailleur), EXT-ATK01 (C2 + faux site de MAJ)
+#
+# HORS RANGE (VM permanentes, pas dans ce fichier) : OPNsense, ELK, OpenAEV, PC-SOC-01.
+#
+# Templates : Debian = noms vus dans Proxmox (ludus-debian13-*) ; Windows = templates Ludus
+# a construire. Verifier avec `ludus templates list` avant `ludus range config set`.
+#
+# Simulation uniquement : services factices, patients fictifs, aucun vrai malware.
+
+defaults:
+  timezone: Europe/Paris
+  ad_domain_functional_level: WinThreshold   # niveau 2016
+  ad_forest_functional_level: WinThreshold
+  snapshot_with_RAM: true
+  stale_hours: 0
+  # Identifiants AD : valeurs Ludus par defaut (domainadmin / domainuser, mot de passe "password").
+  # Ne pas versionner de vrais secrets ici.
+
+ludus:
+  # ================================================================ VLAN 5 : DMZ
+  - vm_name: "{{ range_id }}-SRV-RP01"
+    hostname: SRV-RP01
+    template: ludus-debian13-template
+    vlan: 5
+    ip_last_octet: 10
+    ram_gb: 1
+    cpus: 1
+    linux:
+      packages:
+        - nginx
+    dns_rewrites:
+      - dpi.ch-saintpouls.fr
+      - sso.ch-saintpouls.fr
+
+  - vm_name: "{{ range_id }}-SRV-SMTP01"
+    hostname: SRV-SMTP01
+    template: ludus-debian13-template
+    vlan: 5
+    ip_last_octet: 11
+    ram_gb: 1
+    cpus: 1
+    linux:
+      packages:
+        - postfix
+    dns_rewrites:
+      - mx.ch-saintpouls.fr
+
+  # ================================================================ VLAN 20 : Identite (PIVOT)
+  - vm_name: "{{ range_id }}-SRV-AD01"
+    hostname: SRV-AD01
+    template: win2022-server-x64-template
+    vlan: 20
+    ip_last_octet: 10
+    ram_gb: 4
+    cpus: 2
+    windows:
+      sysprep: false
+    domain:
+      fqdn: ch-saintpouls.local
+      role: primary-dc
+
+  - vm_name: "{{ range_id }}-SRV-IDP01"
+    hostname: SRV-IDP01
+    template: ludus-debian13-template
+    vlan: 20
+    ip_last_octet: 11
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    linux: true
+    dns_rewrites:
+      - idp.ch-saintpouls.local
+
+  # ================================================================ VLAN 10 : Postes cliniques
+  # Urgences
+  - vm_name: "{{ range_id }}-PC-URG-01"
+    hostname: PC-URG-01          # accueil / tri (session partagee)
+    template: win11-22h2-x64-enterprise-template
+    vlan: 10
+    ip_last_octet: 11
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+    domain:
+      fqdn: ch-saintpouls.local
+      role: member
+
+  - vm_name: "{{ range_id }}-PC-URG-02"
+    hostname: PC-URG-02          # poste urgentiste
+    template: win11-22h2-x64-enterprise-template
+    vlan: 10
+    ip_last_octet: 12
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+    domain:
+      fqdn: ch-saintpouls.local
+      role: member
+
+  # Hospitalisation
+  - vm_name: "{{ range_id }}-PC-INF-01"
+    hostname: PC-INF-01          # poste infirmier -> PATIENT ZERO (etape 1)
+    template: win11-22h2-x64-enterprise-template
+    vlan: 10
+    ip_last_octet: 21
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+    domain:
+      fqdn: ch-saintpouls.local
+      role: member
+
+  - vm_name: "{{ range_id }}-PC-MED-01"
+    hostname: PC-MED-01          # poste medecin
+    template: win11-22h2-x64-enterprise-template
+    vlan: 10
+    ip_last_octet: 22
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+    domain:
+      fqdn: ch-saintpouls.local
+      role: member
+
+  # Radiologie
+  - vm_name: "{{ range_id }}-PC-RAD-01"
+    hostname: PC-RAD-01          # console du radiologue
+    template: win11-22h2-x64-enterprise-template
+    vlan: 10
+    ip_last_octet: 31
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+    domain:
+      fqdn: ch-saintpouls.local
+      role: member
+
+  # ================================================================ VLAN 15 : Postes administratifs
+  - vm_name: "{{ range_id }}-PC-SEC-01"
+    hostname: PC-SEC-01          # secretariat medical
+    template: win11-22h2-x64-enterprise-template
+    vlan: 15
+    ip_last_octet: 11
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+    domain:
+      fqdn: ch-saintpouls.local
+      role: member
+
+  - vm_name: "{{ range_id }}-PC-BDE-01"
+    hostname: PC-BDE-01          # bureau des entrees
+    template: win11-22h2-x64-enterprise-template
+    vlan: 15
+    ip_last_octet: 12
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+    domain:
+      fqdn: ch-saintpouls.local
+      role: member
+
+  # ================================================================ VLAN 30 : Collaboratif
+  - vm_name: "{{ range_id }}-SRV-MAIL01"
+    hostname: SRV-MAIL01
+    template: ludus-debian13-template
+    vlan: 30
+    ip_last_octet: 10
+    ram_gb: 2
+    cpus: 2
+    linux: true
+    dns_rewrites:
+      - mail.ch-saintpouls.local
+
+  # Existe deja dans le range PULSE : garder exactement ce vm_name.
+  - vm_name: "{{ range_id }}-SRV-COLLAB01"
+    hostname: SRV-COLLAB01
+    template: ludus-debian13-template
+    vlan: 30
+    ip_last_octet: 11
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    linux: true
+    dns_rewrites:
+      - chat.ch-saintpouls.local
+      - cloud.ch-saintpouls.local
+
+  # ================================================================ VLAN 40 : Sante (JOYAU)
+  - vm_name: "{{ range_id }}-SRV-DPI01"
+    hostname: SRV-DPI01          # OpenEMR, patients fictifs (etape 4)
+    template: ludus-debian13-template
+    vlan: 40
+    ip_last_octet: 10
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    linux: true
+    dns_rewrites:
+      - dpi.ch-saintpouls.local
+
+  - vm_name: "{{ range_id }}-SRV-IMG01"
+    hostname: SRV-IMG01          # PACS Orthanc + OHIF + RIS
+    template: ludus-debian13-template
+    vlan: 40
+    ip_last_octet: 11
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    linux: true
+    dns_rewrites:
+      - pacs.ch-saintpouls.local
+
+  # ================================================================ VLAN 50 : Wi-Fi BYOD
+  - vm_name: "{{ range_id }}-BYOD-01"
+    hostname: BYOD-01            # PC de garde perso, non gere (hors domaine)
+    template: win11-22h2-x64-enterprise-template
+    vlan: 50
+    ip_last_octet: 11
+    ram_gb: 4
+    ram_min_gb: 2
+    cpus: 2
+    windows:
+      chocolatey_packages: [firefox]
+
+  # ================================================================ VLAN 60 : Biomedical (isole)
+  - vm_name: "{{ range_id }}-BIO-IRM01"
+    hostname: BIO-IRM01          # IRM salle 1, modalite DICOM simulee
+    template: ludus-debian13-template
+    vlan: 60
+    ip_last_octet: 11
+    ram_gb: 1
+    cpus: 1
+    linux:
+      packages:
+        - dcmtk
+
+  - vm_name: "{{ range_id }}-BIO-SCAN01"
+    hostname: BIO-SCAN01         # scanner des urgences, modalite DICOM simulee
+    template: ludus-debian13-template
+    vlan: 60
+    ip_last_octet: 12
+    ram_gb: 1
+    cpus: 1
+    linux:
+      packages:
+        - dcmtk
+
+  # ================================================================ VLAN 100 : Internet simule
+  - vm_name: "{{ range_id }}-EXT-NET01"
+    hostname: EXT-NET01          # teletravailleur legitime
+    template: ludus-debian13-xfce-template
+    vlan: 100
+    ip_last_octet: 11
+    ram_gb: 2
+    cpus: 2
+    linux:
+      packages:
+        - firefox-esr
+    testing:
+      snapshot: true
+      block_internet: false
+
+  - vm_name: "{{ range_id }}-EXT-ATK01"
+    hostname: EXT-ATK01          # attaquant simule : C2 + faux site de MAJ (etape 2)
+    template: ludus-debian13-template
+    vlan: 100
+    ip_last_octet: 66
+    ram_gb: 2
+    cpus: 2
+    linux: true
+    dns_rewrites:
+      - updates.dpi-editeur.test
+      - cdn-telemetry.test
+    testing:
+      snapshot: true
+      block_internet: false
+
+# ==================================================================== Matrice des flux
+# Inter-VLAN refuse par defaut. Les reponses aux connexions autorisees passent (pare-feu a etats).
+# Les regles marquees [HORS SCHEMA] ne sont pas dessinees mais sont necessaires au fonctionnement
+# (validees le 20/11/2026, a reporter sur le schema).
+network:
+  inter_vlan_default: REJECT
+  external_default: ACCEPT          # sortie via OPNsense ; aussi le chemin vers ELK / OpenAEV hors range
+  rules:
+    # ---------------------------------------------------------- Entrees depuis l'exterieur
+    - name: BYOD -> reverse proxy (443)
+      vlan_src: 50
+      vlan_dst: 5
+      ip_last_octet_dst: 10
+      protocol: tcp
+      ports: 443
+      action: ACCEPT
+    - name: Internet simule -> reverse proxy (443) - teletravail et rejeu SSO etape 3
+      vlan_src: 100
+      vlan_dst: 5
+      ip_last_octet_dst: 10
+      protocol: tcp
+      ports: 443
+      action: ACCEPT
+    - name: Internet simule -> relais SMTP (faux mail)
+      vlan_src: 100
+      vlan_dst: 5
+      ip_last_octet_dst: 11
+      protocol: tcp
+      ports: 25
+      action: ACCEPT
+
+    # ---------------------------------------------------------- DMZ -> interne
+    - name: Reverse proxy -> DPI (443 acces externe)
+      vlan_src: 5
+      ip_last_octet_src: 10
+      vlan_dst: 40
+      ip_last_octet_dst: 10
+      protocol: tcp
+      ports: 443
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Reverse proxy -> Keycloak (login OIDC depuis l'exterieur)"
+      vlan_src: 5
+      ip_last_octet_src: 10
+      vlan_dst: 20
+      ip_last_octet_dst: 11
+      protocol: tcp
+      ports: "443,8443"
+      action: ACCEPT
+    - name: Relais SMTP -> messagerie interne (25)
+      vlan_src: 5
+      ip_last_octet_src: 11
+      vlan_dst: 30
+      ip_last_octet_dst: 10
+      protocol: tcp
+      ports: 25
+      action: ACCEPT
+
+    # ---------------------------------------------------------- Postes cliniques (10)
+    - name: Postes cliniques -> AD (Kerberos, LDAP, DNS, SMB/GPO)
+      vlan_src: 10
+      vlan_dst: 20
+      ip_last_octet_dst: 10
+      protocol: all
+      ports: all
+      action: ACCEPT
+    - name: Postes cliniques -> DPI (443 consultation)
+      vlan_src: 10
+      vlan_dst: 40
+      ip_last_octet_dst: 10
+      protocol: tcp
+      ports: 443
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Postes cliniques -> Keycloak (redirection OIDC navigateur)"
+      vlan_src: 10
+      vlan_dst: 20
+      ip_last_octet_dst: 11
+      protocol: tcp
+      ports: "443,8443"
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Console radiologue -> PACS (OHIF / Orthanc)"
+      vlan_src: 10
+      ip_last_octet_src: 31
+      vlan_dst: 40
+      ip_last_octet_dst: 11
+      protocol: tcp
+      ports: "443,8042"
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Postes cliniques -> messagerie (lecture du faux mail, etape 1)"
+      vlan_src: 10
+      vlan_dst: 30
+      ip_last_octet_dst: 10
+      protocol: tcp
+      ports: "443,587,993"
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Postes cliniques -> internet simule (faux site de MAJ, exfil etape 2)"
+      vlan_src: 10
+      vlan_dst: 100
+      protocol: tcp
+      ports: "80,443"
+      action: ACCEPT
+
+    # ---------------------------------------------------------- Postes administratifs (15)
+    - name: Postes admin -> SRV-COLLAB01 (Mattermost / Nextcloud)
+      vlan_src: 15
+      vlan_dst: 30
+      ip_last_octet_dst: 11
+      protocol: tcp
+      ports: 443
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Postes admin -> AD (postes joints au domaine)"
+      vlan_src: 15
+      vlan_dst: 20
+      ip_last_octet_dst: 10
+      protocol: all
+      ports: all
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Postes admin -> messagerie"
+      vlan_src: 15
+      vlan_dst: 30
+      ip_last_octet_dst: 10
+      protocol: tcp
+      ports: "443,587,993"
+      action: ACCEPT
+
+    # ---------------------------------------------------------- Serveurs
+    - name: DPI -> Keycloak (OIDC)
+      vlan_src: 40
+      ip_last_octet_src: 10
+      vlan_dst: 20
+      ip_last_octet_dst: 11
+      protocol: tcp
+      ports: "443,8443"
+      action: ACCEPT
+    - name: "[HORS SCHEMA] Collaboratif -> AD (LDAP, DNS)"
+      vlan_src: 30
+      vlan_dst: 20
+      ip_last_octet_dst: 10
+      protocol: all
+      ports: all
+      action: ACCEPT
+    # Keycloak -> AD (LDAP) et DPI -> PACS (HL7) restent dans leur VLAN : pas de regle necessaire.
+
+    # ---------------------------------------------------------- Biomedical (60), isole
+    - name: Modalites -> PACS (DICOM 4242)
+      vlan_src: 60
+      vlan_dst: 40
+      ip_last_octet_dst: 11
+      protocol: tcp
+      ports: 4242
+      action: ACCEPT
+    - name: Biomedical isole - pas d'internet
+      vlan_src: 60
+      vlan_dst: public
+      protocol: all
+      ports: all
+      action: REJECT

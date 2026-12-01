@@ -1,0 +1,110 @@
+id: ch-saint-pouls
+kind: infras
+name: CH Saint-Pouls - jumeau P13-H (minimal)
+description: >-
+  pulse-check, scenario P13-H : infostealer en milieu hospitalier. 10 VM (environ 14,3 Go, le
+  ballooning du Proxmox ne laissant que ~15 Go reels) : 1 Windows (pc-inf-01 = patient zero),
+  AD en Samba sur Debian (srv-ad01), ELK sur le lan (srv-elk01), le reste en Debian.
+  gw-routeur sert le DHCP/DNS de chaque reseau interne et applique la matrice des flux
+  (cyo/routeur/setup-gw-routeur.sh). IP fixes CYO : gw-routeur 10.0.0.205, srv-elk01 10.0.0.209.
+  Simulation uniquement, patients fictifs.
+icon: 🏥
+nodes:
+  # ------------------------------------------------------------ Routeur / pare-feu inter-zones (512 Mo)
+  # Ordre des cartes = ordre de `networks` : lan (net0), dmz, clinique, admin, identite, collab, sante, internet.
+  - id: gw-routeur
+    brickId: vm-routeur
+    vars: { name: gw-routeur }
+    pos: { x: 900, 'y': 40 }
+    networks: [lan, dmz, clinique, admin, identite, collab, sante, internet]
+    ips: { lan: 10.0.0.205 }
+    opn: { lan: true }
+
+  # ------------------------------------------------------------ DMZ
+  - id: srv-rp01              # reverse proxy Nginx, 10.0.5.10, 512 Mo
+    brickId: vm-web-nginx
+    vars: { name: srv-rp01 }
+    pos: { x: 40, 'y': 40 }
+    networks: [dmz]
+
+  # ------------------------------------------------------------ Postes cliniques
+  - id: pc-inf-01             # poste infirmier, PATIENT ZERO, Windows 11, 10.0.10.21, 3 Go
+    brickId: vm-windows-11
+    vars: { name: pc-inf-01 }
+    pos: { x: 260, 'y': 40 }
+    networks: [clinique]
+  - id: pc-med-01             # poste medecin, Debian XFCE, 10.0.10.22, 1 Go
+    brickId: vm-debian-xfce
+    vars: { name: pc-med-01 }
+    pos: { x: 260, 'y': 300 }
+    networks: [clinique]
+
+  # ------------------------------------------------------------ Identite (PIVOT)
+  # Controleur de domaine Samba AD sur Debian (LDAP + Kerberos + DNS, compatible AD) :
+  # remplace Windows Server pour liberer la memoire d'ELK. Voir cyo/ad/samba-ad-dc.sh.
+  - id: srv-ad01              # Samba AD DC, Debian, 10.0.20.10, 1 Go
+    brickId: vm-debian-generique
+    vars: { name: srv-ad01 }
+    pos: { x: 480, 'y': 40 }
+    networks: [identite]
+  - id: srv-idp01             # Keycloak SSO + MFA (federation LDAP vers l'AD), 10.0.20.11, 1,5 Go
+    brickId: vm-keycloak
+    vars: { name: srv-idp01 }
+    pos: { x: 480, 'y': 300 }
+    networks: [identite]
+
+  # ------------------------------------------------------------ Collaboratif
+  - id: srv-mail01            # messagerie interne + webmail, recoit le faux mail, 10.0.30.10, 768 Mo
+    brickId: vm-mail
+    vars: { name: srv-mail01 }
+    pos: { x: 700, 'y': 300 }
+    networks: [collab]
+
+  # ------------------------------------------------------------ Sante (JOYAU)
+  - id: srv-dpi01             # DPI OpenEMR (PHP + MySQL), patients fictifs, 10.0.40.10, 1,5 Go
+    brickId: vm-lamp
+    vars: { name: srv-dpi01 }
+    pos: { x: 700, 'y': 40 }
+    networks: [sante]
+
+  # ------------------------------------------------------------ Internet simule
+  - id: ext-atk01             # attaquant : faux site de MAJ, C2, rejeu de session, 10.0.100.66, 1 Go
+    brickId: vm-debian-xfce
+    vars: { name: ext-atk01 }
+    pos: { x: 40, 'y': 300 }
+    networks: [internet]
+
+  # ------------------------------------------------------------ Supervision (lan)
+  # ELK mono-noeud (Elasticsearch + Kibana en Docker), voir cyo/elk/setup-elk.sh.
+  # Sur le lan : recoit les journaux de toutes les zones, IP fixe dans la plage du groupe.
+  - id: srv-elk01             # ELK, Debian, 10.0.0.209, 3,5 Go
+    brickId: vm-debian-generique
+    vars: { name: srv-elk01 }
+    pos: { x: 1100, 'y': 300 }
+    networks: [lan]
+    ips: { lan: 10.0.0.209 }
+    opn: { lan: true }
+edges: []
+variables: {}
+networks:
+  # lan = reseau de l'OPNsense du Proxmox (sortie internet, ELK). Ne jamais utiliser vmbr0.
+  - { name: lan, x: 1100, cidr: 10.0.0.0/24, gateway: 10.0.0.254 }
+  - { name: dmz, x: 200, cidr: 10.0.5.0/24, gateway: 10.0.5.254 }
+  - { name: clinique, x: 420, cidr: 10.0.10.0/24, gateway: 10.0.10.254 }
+  - { name: admin, x: 440, cidr: 10.0.15.0/24, gateway: 10.0.15.254 }
+  - { name: identite, x: 640, cidr: 10.0.20.0/24, gateway: 10.0.20.254 }
+  - { name: collab, x: 860, cidr: 10.0.30.0/24, gateway: 10.0.30.254 }
+  - { name: sante, x: 880, cidr: 10.0.40.0/24, gateway: 10.0.40.254 }
+  - { name: internet, x: 210, cidr: 10.0.100.0/24, gateway: 10.0.100.254 }
+owner: ajamai
+ownerRole: student
+shared: false
+sharedWith:
+  uids: []
+  hosts: []
+sharedEdit: false
+deploy: {}
+vmidRange:
+  start: 4000
+  size: 20
+vmidApply: true
