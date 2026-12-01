@@ -21,5 +21,5 @@ exec ssh -N \
   -o ExitOnForwardFailure=yes \
   -o ServerAliveInterval=30 -o ServerAliveCountMax=3 \
   -o StrictHostKeyChecking=accept-new \
-  -R 10.0.10.254:8080:127.0.0.1:8080 \
+  -R 10.0.10.254:8080:127.0.0.1:8080 -R 10.0.10.254:8025:127.0.0.1:8025 \
   user@172.16.210.127
