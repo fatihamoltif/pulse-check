@@ -1,151 +1,137 @@
 #!/usr/bin/env bash
-# samba-ad-dc.sh - fait de srv-ad01 (Debian 13) le controleur de domaine
-# Samba AD de ch-saintpouls.local (LDAP + Kerberos + DNS, compatible AD),
-# puis cree les OU, groupes et comptes FICTIFS de l'hopital.
+# samba-ad-dc.sh - Controleur de domaine Samba AD sur srv-ad01 (10.0.20.10), CH Saint-Pouls
 #
-# Usage (en root sur srv-ad01) : bash samba-ad-dc.sh
-# Les mots de passe sont demandes au lancement, jamais ecrits dans le
-# fichier. Relancable : ce qui existe deja est ignore.
-# Lignes courtes : le terminal web du portail coupe mal les longues.
+# Domaine : ch-saintpouls.local (NetBIOS CHSP), DNS interne Samba, redirection vers gw-routeur.
+# Demande 3 mots de passe complexes (8+ caracteres, majuscule, minuscule, chiffre) :
+#   1. Administrator   2. svc-keycloak (compte de federation LDAP)   3. comptes fictifs du personnel
+# Usage : en root (su -), bash samba-ad-dc.sh      Duree : ~5 min
+# Comptes 100 % FICTIFS.
+
 set -euo pipefail
+[ "$(id -u)" -eq 0 ] || { echo "A lancer en root (su -)."; exit 1; }
 
 REALM=CH-SAINTPOULS.LOCAL
-DOMAINE=CHSAINTPOULS
-DNSDOM=ch-saintpouls.local
+DOMAIN=ch-saintpouls.local
+NETBIOS=CHSP
 IP=10.0.20.10
-FORWARDER=10.0.20.254          # gw-routeur
-RACINE="OU=CH-Saint-Pouls"
-UTIL="OU=Utilisateurs,$RACINE"
+FWD=10.0.20.254
+HOST=srv-ad01
+BASE="DC=ch-saintpouls,DC=local"
 
-[[ $EUID -eq 0 ]] || { echo "A lancer en root." >&2; exit 1; }
+# --- Verifications de depart ---
 if ! ip -4 -o addr | grep -q " $IP/"; then
-  echo "L'adresse $IP n'est pas sur cette machine." >&2
-  exit 1
+  echo "Cette VM n'a pas l'IP $IP. Corriger le DHCP sur gw-routeur d'abord."; exit 1
 fi
 
-read -r -s -p "Mot de passe Administrator du domaine : " MDP_ADMIN
-echo
-read -r -s -p "Mot de passe commun des comptes fictifs : " MDP_USERS
-echo
-read -r -s -p "Mot de passe du compte svc-keycloak : " MDP_SVC
-echo
+complex() { # 8+ car., majuscule, minuscule, chiffre, pas d'apostrophe
+  [ "${#1}" -ge 8 ] && [[ "$1" =~ [A-Z] ]] && [[ "$1" =~ [a-z] ]] \
+    && [[ "$1" =~ [0-9] ]] && [[ "$1" != *"'"* ]]
+}
+ask() { # ask <variable> <libelle>
+  local a b
+  while true; do
+    read -rsp "$2 : " a; echo
+    read -rsp "Confirmer : " b; echo
+    if [ "$a" != "$b" ]; then echo "Differents, recommence."; continue; fi
+    if complex "$a"; then break; fi
+    echo "Pas assez complexe (8+, majuscule, minuscule, chiffre, sans apostrophe)."
+  done
+  printf -v "$1" '%s' "$a"
+}
 
-# ------------------------------------------------------------ nom et hosts
-hostnamectl set-hostname srv-ad01
-sed -i '/srv-ad01/d' /etc/hosts
-echo "$IP srv-ad01.$DNSDOM srv-ad01" >> /etc/hosts
-# Empeche cloud-init de remettre "127.0.1.1 srv-ad01" au redemarrage.
+echo "== 1/7 Mots de passe (a noter dans le gestionnaire du groupe) =="
+ask ADMIN_PASS "Mot de passe Administrator"
+ask SVC_PASS   "Mot de passe svc-keycloak"
+ask USERS_PASS "Mot de passe des comptes fictifs du personnel"
+
+echo "== 2/7 Nom de machine et /etc/hosts =="
+hostnamectl set-hostname "$HOST"
+# Empeche cloud-init de remettre 127.0.1.1 srv-ad01 au prochain demarrage
 mkdir -p /etc/cloud/cloud.cfg.d
-echo 'manage_etc_hosts: false' > /etc/cloud/cloud.cfg.d/99-samba-ad.cfg
+printf "manage_etc_hosts: false\nmanage_resolv_conf: false\n" \
+  > /etc/cloud/cloud.cfg.d/99-samba-dc.cfg
+sed -i "/[[:space:]]$HOST\b/d" /etc/hosts
+echo "$IP $HOST.$DOMAIN $HOST" >> /etc/hosts
 
-# ------------------------------------------------------------ paquets
+echo "== 3/7 Paquets =="
 export DEBIAN_FRONTEND=noninteractive
-debconf-set-selections <<EOF
-krb5-config krb5-config/default_realm string $REALM
-krb5-config krb5-config/kerberos_servers string srv-ad01.$DNSDOM
-krb5-config krb5-config/admin_server string srv-ad01.$DNSDOM
-EOF
+echo "krb5-config krb5-config/default_realm string $REALM" | debconf-set-selections
 apt-get update -q
-apt-get install -y -q samba krb5-user winbind smbclient \
-  ldb-tools dnsutils
+apt-get install -y -q samba samba-ad-dc krb5-user winbind smbclient \
+  dnsutils ldb-tools chrony
 
-# Le role AD DC remplace smbd/nmbd/winbind lances separement.
-for s in smbd nmbd winbind; do
-  systemctl disable --now "$s" 2>/dev/null || true
-  systemctl mask "$s" 2>/dev/null || true
-done
+echo "== 4/7 Liberation du port 53 et resolution DNS locale =="
+if systemctl is-active -q systemd-resolved 2>/dev/null; then
+  systemctl disable --now systemd-resolved
+fi
+# Le client DHCP ne doit plus reecrire resolv.conf
+if [ -f /etc/dhcp/dhclient.conf ]; then
+  grep -q "supersede domain-name-servers" /etc/dhcp/dhclient.conf || \
+    echo "supersede domain-name-servers 127.0.0.1;" >> /etc/dhcp/dhclient.conf
+fi
+rm -f /etc/resolv.conf
+printf "search %s\nnameserver 127.0.0.1\n" "$DOMAIN" > /etc/resolv.conf
 
-# ------------------------------------------------------------ domaine
-if [[ ! -f /var/lib/samba/private/sam.ldb ]]; then
-  if [[ -f /etc/samba/smb.conf ]]; then
-    mv /etc/samba/smb.conf /etc/samba/smb.conf.orig
-  fi
+echo "== 5/7 Provisionnement du domaine =="
+systemctl disable --now smbd nmbd winbind 2>/dev/null || true
+systemctl mask smbd nmbd winbind 2>/dev/null || true
+if [ -f /var/lib/samba/private/sam.ldb ]; then
+  echo "Domaine deja provisionne, etape sautee."
+else
+  rm -f /etc/samba/smb.conf
   samba-tool domain provision \
     --use-rfc2307 \
     --realm="$REALM" \
-    --domain="$DOMAINE" \
+    --domain="$NETBIOS" \
     --server-role=dc \
     --dns-backend=SAMBA_INTERNAL \
     --host-ip="$IP" \
-    --option="dns forwarder = $FORWARDER" \
-    --adminpass="$MDP_ADMIN"
-  echo "Domaine $REALM cree."
-else
-  echo "Domaine deja provisionne : etape ignoree."
+    --adminpass="$ADMIN_PASS" \
+    --option="dns forwarder = $FWD"
 fi
 cp /var/lib/samba/private/krb5.conf /etc/krb5.conf
-
-# ------------------------------------------------------------ resolveur
-# Le DC se resout lui-meme ; dhcpcd ne doit plus reecrire resolv.conf.
-if [[ -f /etc/dhcpcd.conf ]]; then
-  if ! grep -q '^nohook resolv.conf' /etc/dhcpcd.conf; then
-    echo 'nohook resolv.conf' >> /etc/dhcpcd.conf
-  fi
-fi
-systemctl disable --now systemd-resolved 2>/dev/null || true
-rm -f /etc/resolv.conf
-printf 'search %s\nnameserver 127.0.0.1\n' "$DNSDOM" > /etc/resolv.conf
-
-# ------------------------------------------------------------ service
 systemctl unmask samba-ad-dc
-systemctl enable samba-ad-dc
-systemctl restart samba-ad-dc
-sleep 8
+systemctl enable --now samba-ad-dc
+sleep 5
 
-# ------------------------------------------------------------ annuaire
-ok() { "$@" >/dev/null 2>&1 && echo "  + $*" | cut -c1-70 || true; }
-
-echo "Unites d'organisation :"
-for ou in "$RACINE" "$UTIL" \
-  "OU=Soins,$UTIL" "OU=Medecins,$UTIL" \
-  "OU=Administratif,$UTIL" "OU=Informatique,$UTIL" \
-  "OU=Comptes-de-service,$RACINE" "OU=Postes,$RACINE" \
-  "OU=Groupes,$RACINE"; do
-  ok samba-tool ou add "$ou"
-done
-
-echo "Groupes :"
-for g in GG-Infirmiers GG-Medecins GG-Secretariat \
-  GG-DPI-Utilisateurs GG-Admins-IT; do
-  ok samba-tool group add "$g" --groupou="OU=Groupes,$RACINE"
-done
-
-# Personnes inventees. c.morel utilise pc-inf-01 (patient zero).
-# Format : identifiant;prenom;nom;OU;fonction;groupe metier
-PERSONNES="
-c.morel;Claire;Morel;Soins;Infirmiere Hospitalisation;GG-Infirmiers
-j.petit;Julien;Petit;Soins;Infirmier Urgences;GG-Infirmiers
-s.laurent;Sophie;Laurent;Medecins;Medecin interne;GG-Medecins
-m.garnier;Marc;Garnier;Medecins;Medecin urgentiste;GG-Medecins
-n.roux;Nadia;Roux;Administratif;Secretaire medicale;GG-Secretariat
-t.lefevre;Thomas;Lefevre;Informatique;Technicien IT;GG-Admins-IT
-"
-echo "Utilisateurs :"
-while IFS=';' read -r sam prenom nom ou titre groupe; do
-  [[ -z "$sam" ]] && continue
-  ok samba-tool user create "$sam" "$MDP_USERS" \
-    --userou="OU=$ou,$UTIL" \
-    --given-name="$prenom" --surname="$nom" \
-    --mail-address="$sam@$DNSDOM" --job-title="$titre"
-  ok samba-tool group addmembers "$groupe" "$sam"
-  if [[ "$groupe" != GG-Admins-IT ]]; then
-    ok samba-tool group addmembers GG-DPI-Utilisateurs "$sam"
+echo "== 6/7 OU, groupes et comptes fictifs =="
+mkou() { samba-tool ou create "$1,$BASE" >/dev/null 2>&1 || true; }  # deja creee : ignore
+mkou "OU=CHSP"
+mkou "OU=Personnel,OU=CHSP"
+mkou "OU=Comptes de service,OU=CHSP"
+mkgrp() { samba-tool group show "$1" >/dev/null 2>&1 \
+  || samba-tool group add "$1" --groupou="OU=CHSP"; }
+mkgrp GRP-Infirmiers
+mkgrp GRP-Medecins
+mkgrp GRP-Secretariat
+samba-tool ou list | grep CHSP || true
+mkuser() { # mkuser <login> <prenom> <nom> <ou> <mdp> [groupe]
+  if ! samba-tool user show "$1" >/dev/null 2>&1; then
+    samba-tool user create "$1" "$5" --given-name="$2" --surname="$3" \
+      --userou="$4" --mail-address="$1@$DOMAIN"
   fi
-done <<< "$PERSONNES"
+  [ -n "${6:-}" ] && samba-tool group addmembers "$6" "$1" >/dev/null 2>&1 || true
+}
+mkuser svc-keycloak "Service" "Keycloak" "OU=Comptes de service,OU=CHSP" "$SVC_PASS"
+samba-tool user setexpiry svc-keycloak --noexpiry
+mkuser i.dupont  "Isabelle" "DUPONT" "OU=Personnel,OU=CHSP" "$USERS_PASS" GRP-Infirmiers
+mkuser m.leroy   "Marc"     "LEROY"  "OU=Personnel,OU=CHSP" "$USERS_PASS" GRP-Medecins
+mkuser s.moreau  "Sarah"    "MOREAU" "OU=Personnel,OU=CHSP" "$USERS_PASS" GRP-Secretariat
 
-echo "Compte de service Keycloak :"
-ok samba-tool user create svc-keycloak "$MDP_SVC" \
-  --userou="OU=Comptes-de-service,$RACINE" \
-  --description="Lecture LDAP pour Keycloak (srv-idp01)"
-ok samba-tool user setexpiry svc-keycloak --noexpiry
+echo "== 7/7 Verifications =="
+samba-tool domain level show 2>/dev/null | grep -i "forest\|domain function" || true
+host -t SRV "_ldap._tcp.$DOMAIN" 127.0.0.1 | tail -n 1 || true
+host -t A "$HOST.$DOMAIN" 127.0.0.1 | tail -n 1 || true
+host -t A deb.debian.org 127.0.0.1 >/dev/null && echo "Redirection DNS vers $FWD : OK"
+printf '%s\n' "$ADMIN_PASS" | kinit "administrator@$REALM" >/dev/null 2>&1 \
+  && echo "Kerberos (kinit administrator) : OK" || echo "Kerberos : ECHEC, verifier l'heure (chronyc tracking)"
+ss -ltn | grep -qE ':636 ' && echo "LDAPS (636) : OK, pour Keycloak" || echo "LDAPS (636) : pas encore a l'ecoute"
 
-# ------------------------------------------------------------ controle
-echo
-echo "Verifications :"
-systemctl is-active samba-ad-dc || true
-dig +short -t SRV "_ldap._tcp.$DNSDOM" @127.0.0.1 || true
-dig +short deb.debian.org @127.0.0.1 | head -1 || true
-samba-tool user list | sort | tr '\n' ' ' || true
-echo
-echo "Base LDAP pour Keycloak : $UTIL,DC=ch-saintpouls,DC=local"
-echo "LDAPS : ldaps://srv-ad01.$DNSDOM:636 (certificat auto-signe)"
+cat <<EOF
+
+OK. Domaine $DOMAIN (NetBIOS $NETBIOS) en service sur $IP.
+  Admin      : Administrator
+  Keycloak   : svc-keycloak  (DN : CN=Service Keycloak,OU=Comptes de service,OU=CHSP,$BASE)
+               connexion : ldaps://$IP:636   base des comptes : OU=Personnel,OU=CHSP,$BASE
+  Personnel  : i.dupont (infirmiere), m.leroy (medecin), s.moreau (secretariat)
+EOF

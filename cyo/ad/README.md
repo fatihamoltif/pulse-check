@@ -3,7 +3,10 @@
 > **Mise a jour du 26/11/2026 : `srv-ad01` est desormais un controleur de domaine Samba AD sur
 > Debian** (meme nom, meme adresse 10.0.20.10), pour liberer la memoire d'ELK. Il se configure en
 > une fois avec [samba-ad-dc.sh](samba-ad-dc.sh), lance en root par SSH (copier-coller possible) :
-> meme domaine, memes OU, groupes, comptes fictifs et compte `svc-keycloak` que la version Windows.
+> domaine `ch-saintpouls.local`, NetBIOS **`CHSP`**, OU `CHSP` (`Personnel`, `Comptes de service`),
+> groupes `GRP-*`, comptes fictifs `i.dupont`, `m.leroy`, `s.moreau` et compte `svc-keycloak`.
+> Avec Samba, utiliser `CHSP\Administrator` pour joindre le poste et `CHSP\i.dupont` pour s'y connecter
+> (les noms `CHSAINTPOULS\...` et `c.morel` plus bas concernent la version Windows).
 > Les scripts PowerShell `01` et `02` ci-dessous sont conserves pour une eventuelle version
 > Windows Server ; `03-joindre-domaine.ps1` et l'amorce servent toujours a joindre `pc-inf-01`.
 

@@ -13,7 +13,8 @@ jonction de postes Windows) et **ELK** sur le lan.
 - [ch-saint-pouls.yaml](ch-saint-pouls.yaml) : l'infra a importer dans CYO (10 VM).
 - [routeur/setup-gw-routeur.sh](routeur/setup-gw-routeur.sh) : configuration de `gw-routeur` apres le deploiement.
 - [ad/samba-ad-dc.sh](ad/samba-ad-dc.sh) : controleur de domaine Samba AD et comptes fictifs (srv-ad01).
-- [elk/setup-elk.sh](elk/setup-elk.sh) : Elasticsearch + Kibana en Docker (srv-elk01).
+- [elk/setup-elk.sh](elk/setup-elk.sh) : Elasticsearch + Kibana 8.x (paquets Elastic, TLS) sur srv-elk01.
+- [dpi/install-openemr.sh](dpi/install-openemr.sh) : DPI OpenEMR 7.0.3 + MariaDB en Docker (srv-dpi01).
 - [exemple-export-cyo.yaml](exemple-export-cyo.yaml) : l'export de reference qui a servi a comprendre le format.
 
 La version complete a 20 VM (9 Windows) reste decrite dans [ludus/](../ludus/README.md).
@@ -31,7 +32,7 @@ La version complete a 20 VM (9 Windows) reste decrite dans [ludus/](../ludus/REA
 | srv-mail01 | Messagerie interne + webmail | `vm-mail` | collab | 10.0.30.10 | 768 Mo / 1 |
 | **srv-dpi01** | DPI OpenEMR, patients fictifs, **cible** | `vm-lamp` | sante | 10.0.40.10 | 1,5 Go / 2 |
 | **ext-atk01** | Attaquant : faux site de MAJ, C2, rejeu de session | `vm-debian-xfce` | internet | 10.0.100.66 | 1 Go / 1 |
-| **srv-elk01** | ELK : Elasticsearch + Kibana (Docker, sans Logstash) | `vm-debian-generique` | lan | 10.0.0.209 (fixe CYO) | 3,5 Go / 2 |
+| **srv-elk01** | ELK : Elasticsearch + Kibana (sans Logstash) | `vm-debian-generique` | lan | 10.0.0.209 (fixe CYO) | 3,5 Go / 2 |
 | **Total** | | | | | **~14,3 Go, 14 vCPU** |
 
 Le reseau `admin` est garde sur le routeur mais n'a plus de machine (pc-sec-01 retire).
