@@ -1,0 +1,202 @@
+id: nouvelle-infra-17
+kind: infras
+name: 'mini infra test '
+nodes:
+  - id: vm-debian
+    brickId: debian-dev-vm
+    vars:
+      name: vm-debian
+    pos:
+      x: 57
+      'y': 30
+    networks:
+      - postes
+    ansibleBricks:
+      - harden-ssh
+      - clavier-fr
+    ips:
+      postes: 10.0.10.11
+    opn:
+      postes: true
+  - id: vm-windows-11
+    brickId: vm-windows-11
+    vars:
+      name: vm-windows-11
+    pos:
+      x: 696
+      'y': 50
+    networks:
+      - identite
+    ips:
+      identite: 10.0.20.10
+    opn:
+      identite: false
+  - id: vm-windows-server-2025-2
+    brickId: vm-windows-server-2025
+    vars:
+      name: vm-windows-server-2025-2
+    pos:
+      x: 738
+      'y': 325
+    networks: []
+  - id: vm-ubuntu-server
+    brickId: vm-ubuntu-server
+    vars:
+      name: vm-ubuntu-server
+    pos:
+      x: 66
+      'y': 365
+    networks: []
+  - id: vm-debian-2
+    brickId: vm-debian-generique
+    vars:
+      name: vm-debian-2
+    pos:
+      x: 77
+      'y': 621
+    networks: []
+  - id: vm-debian-xfce
+    brickId: vm-debian-xfce
+    vars:
+      name: vm-debian-xfce
+    pos:
+      x: 77
+      'y': 904
+    networks: []
+  - id: vm-routeur-linux
+    brickId: vm-routeur
+    vars:
+      name: vm-routeur-linux
+    pos:
+      x: 702
+      'y': 591
+    networks: []
+  - id: vm-serveur-de-messagerie
+    brickId: vm-mail
+    vars:
+      name: vm-serveur-de-messagerie
+    pos:
+      x: 992
+      'y': 602
+    networks: []
+  - id: vm-serveur-vpn-wireguard
+    brickId: vm-vpn-wireguard
+    vars:
+      name: vm-serveur-vpn-wireguard
+    pos:
+      x: 1092
+      'y': 330
+    networks: []
+  - id: vm-serveur-dns
+    brickId: vm-dns-bind9
+    vars:
+      name: vm-serveur-dns
+    pos:
+      x: 1104
+      'y': 38
+    networks: []
+  - id: vm-sso-keycloak
+    brickId: vm-keycloak
+    vars:
+      name: vm-sso-keycloak
+    pos:
+      x: 702
+      'y': 867
+    networks: []
+  - id: vm-annuaire-openldap
+    brickId: vm-ldap
+    vars:
+      name: vm-annuaire-openldap
+    pos:
+      x: 1017
+      'y': 881
+    networks: []
+  - id: vm-collecteur-de-journau
+    brickId: vm-journaux
+    vars:
+      name: vm-collecteur-de-journau
+    pos:
+      x: 617
+      'y': 1010
+    networks: []
+  - id: vm-supervision
+    brickId: vm-supervision
+    vars:
+      name: vm-supervision
+    pos:
+      x: 887
+      'y': 1010
+    networks: []
+  - id: vm-avec-node-exporter
+    brickId: vm-supervision-node
+    vars:
+      name: vm-avec-node-exporter
+    pos:
+      x: 1157
+      'y': 1010
+    networks: []
+  - id: vm-repartiteur-de-charge
+    brickId: vm-haproxy
+    vars:
+      name: vm-repartiteur-de-charge
+    pos:
+      x: 617
+      'y': 1250
+    networks: []
+  - id: vm-pile-lamp
+    brickId: vm-lamp
+    vars:
+      name: vm-pile-lamp
+    pos:
+      x: 887
+      'y': 1250
+    networks: []
+  - id: vm-serveur-web-nginx
+    brickId: vm-web-nginx
+    vars:
+      name: vm-serveur-web-nginx
+    pos:
+      x: 1157
+      'y': 1250
+    networks: []
+  - id: vm-base-de-donnees-maria
+    brickId: vm-db-mariadb
+    vars:
+      name: vm-base-de-donnees-maria
+    pos:
+      x: 1845
+      'y': 794
+    networks: []
+  - id: vm-base-de-donnees-postg
+    brickId: vm-db-postgresql
+    vars:
+      name: vm-base-de-donnees-postg
+    pos:
+      x: 1553
+      'y': 780
+    networks: []
+edges: []
+variables: {}
+owner: ajamai
+ownerRole: student
+shared: false
+sharedWith:
+  uids: []
+  hosts: []
+sharedEdit: false
+icon: 🧩
+description: ''
+networks:
+  - name: postes
+    x: 448
+    cidr: 10.0.10.0/24
+    gateway: 10.0.10.254
+  - name: identite
+    x: 567
+    cidr: 10.0.20.0/24
+    gateway: 10.0.20.254
+deploy: {}
+vmidRange:
+  start: 4000
+  size: 20
+vmidApply: true

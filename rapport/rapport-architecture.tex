@@ -1,0 +1,461 @@
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[utf8]{inputenc}
+\usepackage[T1]{fontenc}
+\usepackage[french]{babel}
+\usepackage{lmodern}
+\usepackage[margin=2.2cm]{geometry}
+\usepackage{xcolor}
+\usepackage{tikz}
+\usetikzlibrary{positioning,fit,arrows.meta,backgrounds}
+\usepackage{booktabs}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{enumitem}
+\usepackage{array}
+\usepackage{float}
+\usepackage[hidelinks]{hyperref}
+
+\definecolor{debian}{HTML}{0F6E56}
+\definecolor{debianfond}{HTML}{E1F5EE}
+\definecolor{windows}{HTML}{534AB7}
+\definecolor{windowsfond}{HTML}{EEEDFE}
+\definecolor{zone}{HTML}{5F5E5A}
+\definecolor{zonefond}{HTML}{F1EFE8}
+\definecolor{fait}{HTML}{3B6D11}
+\definecolor{encours}{HTML}{854F0B}
+\definecolor{afaire}{HTML}{A32D2D}
+
+\newcommand{\fait}{\textcolor{fait}{\textbf{fait}}}
+\newcommand{\encours}{\textcolor{encours}{\textbf{en cours}}}
+\newcommand{\afaire}{\textcolor{afaire}{\textbf{à faire}}}
+
+\setlist{itemsep=2pt,topsep=4pt}
+\setlength{\emergencystretch}{3em}
+\renewcommand{\arraystretch}{1.25}
+
+\title{\textbf{pulse-check}\\[4pt]
+\large Jumeau numérique du CH Saint-Pouls --- architecture déployée et reste à faire}
+\author{Projet 4A STI --- INSA Centre Val de Loire\\
+Fatiha Moltif, Imen Mezrigui, Ali Jamai, Youssef Rammeh}
+\date{26 novembre 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Ce document décrit l'architecture du jumeau numérique du CH Saint-Pouls telle qu'elle est déployée
+sur le Proxmox du projet avec CYO-Infra, explique les choix techniques imposés par l'environnement
+(mémoire, adressage) et détaille, composant par composant, ce qu'il reste à mettre en place avant
+l'exercice de 3~h. L'environnement est entièrement simulé : services factices, patients et comptes
+fictifs, aucun logiciel malveillant réel.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+%=====================================================================
+\section{Contexte et objectifs}
+
+Le projet \textit{pulse-check} (scénario P13-H) simule une compromission par vol d'identifiants dans
+un établissement de santé : des postes de soins sont compromis, des identifiants de session (cookies,
+jetons SSO) sont dérobés, puis réutilisés pour atteindre le dossier patient informatisé (DPI) en
+pivotant par l'identité (annuaire et SSO).
+
+L'objectif n'est pas l'attaque elle-même mais la \textbf{défense} : rejouer le scénario dans un
+environnement isolé pour mesurer la capacité d'une équipe SOC à \textbf{détecter}, \textbf{contenir}
+et \textbf{remédier}, et pour sensibiliser aux enjeux de confidentialité des données de santé.
+Les indicateurs visés sont le temps de détection (MTTD), le temps de réponse (MTTR) et la couverture
+de détection.
+
+La chaîne d'outils prévue est : renseignement (ANSSI/CERT-FR, MITRE ATT\&CK) $\rightarrow$
+\textbf{OpenAEV} (injects et chronologie) $\rightarrow$ \textbf{jumeau numérique} (Proxmox, déployé
+avec CYO-Infra) $\rightarrow$ \textbf{ELK} (collecte et détection).
+
+%=====================================================================
+\section{Environnement d'hébergement}
+
+\subsection{Les trois couches}
+
+\noindent\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Couche} & \textbf{Description} \\
+\midrule
+Cyberfarm INSA & Cluster physique de l'école. Il héberge une VM Proxmox par groupe et un
+portail web (consoles, terminal SSH, NAT, CYO-Infra). \\
+Proxmox du projet & VM \texttt{sti-4a-fise-projet-02-03} (Proxmox VE 9.2), partagée par les quatre
+membres du groupe 10 : 6 c\oe urs, 32~Go configurés, 492~Go de disque local et un stockage NFS. \\
+CYO-Infra & Outil de déploiement proposé par l'équipe pédagogique (M.~Briffaut). L'infrastructure
+est décrite dans un fichier YAML (\texttt{cyo/ch-saint-pouls.yaml}) puis déployée par Terraform. \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Contraintes et choix qui en découlent}
+
+\begin{description}
+\item[Mémoire.] Le Proxmox du projet est lui-même une VM en \textit{ballooning} (32~Go configurés,
+8~Go minimum). Au moment du déploiement, il ne disposait réellement que d'environ 19~Go, dont
+14~à~16~Go libres, et CYO-Infra refuse tout déploiement qui demande plus que la mémoire réellement
+libre. Fixer la mémoire à 32~Go est réservé aux administrateurs du cluster. L'architecture a donc
+été réduite de 20~VM (9~Windows, environ 62~Go) à \textbf{9~VM (2~Windows, environ 11,8~Go)}.
+\item[Adressage.] CYO-Infra n'accepte d'adresse IP fixe que dans la plage réservée au groupe sur le
+réseau de l'OPNsense (\texttt{10.0.0.205}--\texttt{10.0.0.238}). Seule l'interface \texttt{lan} du
+routeur a donc une IP fixe dans CYO ; toutes les autres machines sont en DHCP, et c'est le routeur
+du jumeau qui leur attribue des \textbf{baux fixes par nom de machine}. On obtient ainsi un plan
+d'adressage stable sans enfreindre la règle de CYO.
+\item[Réseaux.] CYO-Infra ne gère ni VLAN ni pare-feu : chaque réseau correspond à un pont Linux du
+Proxmox. Sept ponts dédiés ont été créés (\texttt{vmbr5} à \texttt{vmbr100}) ; le filtrage entre
+zones est assuré par la VM \texttt{gw-routeur}. Consigne de l'équipe pédagogique respectée :
+aucune VM n'est branchée sur \texttt{vmbr0}.
+\end{description}
+
+%=====================================================================
+\section{Architecture déployée}
+
+\subsection{Schéma}
+
+\begin{figure}[H]
+\centering
+\begin{tikzpicture}[
+  font=\small,
+  zone/.style={draw=zone, fill=zonefond, rounded corners=3pt, inner sep=6pt},
+  deb/.style={draw=debian, fill=debianfond, text=debian, rounded corners=2pt,
+              minimum width=3.6cm, minimum height=0.62cm, font=\small\ttfamily},
+  win/.style={draw=windows, fill=windowsfond, text=windows, rounded corners=2pt,
+              minimum width=3.6cm, minimum height=0.62cm, font=\small\ttfamily},
+  ext/.style={draw=zone, fill=white, rounded corners=2pt, minimum width=3.6cm,
+              minimum height=0.62cm, font=\small\ttfamily},
+  titre/.style={font=\small\bfseries, text=zone},
+  sous/.style={font=\scriptsize, text=zone},
+  lien/.style={draw=zone, -{Stealth[length=2mm]}, line width=0.5pt}
+]
+
+% Ligne du haut : internet simule et lan
+\node[deb] (atk) at (-4.3,7.2) {ext-atk01 \quad .66};
+\node[titre, above=20pt of atk] (tint) {Internet simulé};
+\node[sous, below=0pt of tint] {vmbr100 · 10.0.100.0/24};
+\begin{scope}[on background layer]
+\node[zone, fit=(tint)(atk)] (zint) {};
+\end{scope}
+
+\node[ext] (opn) at (3.0,7.2) {OPNsense \quad .254};
+\node[ext, dashed, right=0.3cm of opn, minimum width=2.6cm] (elk) {ELK (à placer)};
+\node[titre, above=20pt of opn, xshift=1.5cm] (tlan) {Hors infra : lan};
+\node[sous, below=0pt of tlan] {vmbr1 · 10.0.0.0/24};
+\begin{scope}[on background layer]
+\node[zone, fit=(tlan)(opn)(elk)] (zlan) {};
+\end{scope}
+
+% Routeur
+\node[draw=zone, fill=white, rounded corners=3pt, minimum width=14.5cm, minimum height=1.1cm,
+      align=center] (gw) at (0,5.4)
+  {\textbf{gw-routeur} (\texttt{10.0.0.205}, \texttt{.254} dans chaque zone)\\[1pt]
+   \scriptsize DHCP à baux fixes \quad DNS \quad pare-feu nftables (refus par défaut)};
+\draw[lien] (zint.south) -- (zint.south |- gw.north);
+\draw[lien] (zlan.south) -- (zlan.south |- gw.north);
+
+% Zones internes, ligne 1
+\node[deb] (rp) at (-4.9,2.6) {srv-rp01 \quad .10};
+\node[titre, above=20pt of rp] (tdmz) {DMZ};
+\node[sous, below=0pt of tdmz] {vmbr5 · 10.0.5.0/24};
+\begin{scope}[on background layer]\node[zone, fit=(tdmz)(rp)] (zdmz) {};\end{scope}
+
+\node[win] (inf) at (0,2.6) {pc-inf-01 \quad .21};
+\node[deb, below=0.15cm of inf] (med) {pc-med-01 \quad .22};
+\node[titre, above=20pt of inf] (tcli) {Postes cliniques};
+\node[sous, below=0pt of tcli] {vmbr10 · 10.0.10.0/24};
+\begin{scope}[on background layer]\node[zone, fit=(tcli)(inf)(med)] (zcli) {};\end{scope}
+
+\node[win] (ad) at (4.9,2.6) {srv-ad01 \quad .10};
+\node[deb, below=0.15cm of ad] (idp) {srv-idp01 \quad .11};
+\node[titre, above=20pt of ad] (tid) {Identité (pivot)};
+\node[sous, below=0pt of tid] {vmbr20 · 10.0.20.0/24};
+\begin{scope}[on background layer]\node[zone, fit=(tid)(ad)(idp)] (zid) {};\end{scope}
+
+% Zones internes, ligne 2
+\node[ext, dashed] (vide) at (-4.9,-0.6) {aucune machine};
+\node[titre, above=20pt of vide] (tadm) {Postes admin};
+\node[sous, below=0pt of tadm] {vmbr15 · 10.0.15.0/24};
+\begin{scope}[on background layer]\node[zone, fit=(tadm)(vide)] (zadm) {};\end{scope}
+
+\node[deb] (mail) at (0,-0.6) {srv-mail01 \quad .10};
+\node[titre, above=20pt of mail] (tcol) {Collaboratif};
+\node[sous, below=0pt of tcol] {vmbr30 · 10.0.30.0/24};
+\begin{scope}[on background layer]\node[zone, fit=(tcol)(mail)] (zcol) {};\end{scope}
+
+\node[deb] (dpi) at (4.9,-0.6) {srv-dpi01 \quad .10};
+\node[titre, above=20pt of dpi] (tsan) {Santé (joyau)};
+\node[sous, below=0pt of tsan] {vmbr40 · 10.0.40.0/24};
+\begin{scope}[on background layer]\node[zone, fit=(tsan)(dpi)] (zsan) {};\end{scope}
+
+% Legende
+\node[deb, minimum width=1.6cm] (l1) at (-4.6,-2.2) {Debian};
+\node[win, minimum width=1.6cm, right=0.4cm of l1] (l2) {Windows};
+\node[ext, dashed, minimum width=2.4cm, right=0.4cm of l2] {à placer / vide};
+\end{tikzpicture}
+\caption{Architecture déployée sur le Proxmox du projet (9 VM). Toute communication entre zones
+passe par \texttt{gw-routeur}.}
+\label{fig:archi}
+\end{figure}
+
+\subsection{Zones réseau}
+
+Chaque zone est un réseau isolé (pont Proxmox dédié) dont la passerelle est l'adresse \texttt{.254}
+de \texttt{gw-routeur}.
+
+\noindent\begin{tabularx}{\linewidth}{@{}l l l X@{}}
+\toprule
+\textbf{Zone} & \textbf{Pont} & \textbf{Réseau} & \textbf{Rôle} \\
+\midrule
+DMZ & vmbr5 & 10.0.5.0/24 & Services exposés à l'extérieur (reverse proxy) \\
+Postes cliniques & vmbr10 & 10.0.10.0/24 & Postes des soignants \\
+Postes admin & vmbr15 & 10.0.15.0/24 & Secrétariat (réservé, vide faute de mémoire) \\
+Identité & vmbr20 & 10.0.20.0/24 & Annuaire et SSO : zone pivot du scénario \\
+Collaboratif & vmbr30 & 10.0.30.0/24 & Messagerie interne \\
+Santé & vmbr40 & 10.0.40.0/24 & Dossier patient : actif le plus sensible \\
+Internet simulé & vmbr100 & 10.0.100.0/24 & Extérieur de l'hôpital (télétravail, attaquant simulé) \\
+lan & vmbr1 & 10.0.0.0/24 & Réseau de l'OPNsense de l'école : sortie internet, futur ELK \\
+\bottomrule
+\end{tabularx}
+
+\subsection{Machines}
+
+\begin{longtable}{@{}l l l l p{3.5cm}@{}}
+\toprule
+\textbf{VM} & \textbf{Système} & \textbf{Adresse} & \textbf{Mémoire} & \textbf{Rôle} \\
+\midrule
+\endhead
+gw-routeur (4000) & Debian 13 & 10.0.0.205 / .254 & 512~Mo & Routage, DHCP, DNS, filtrage \\
+srv-rp01 (4001) & Debian 13 & 10.0.5.10 & 512~Mo & Reverse proxy Nginx (DPI et SSO) \\
+pc-inf-01 (4002) & Windows 11 & 10.0.10.21 & 3~Go & Poste infirmier, point de départ du scénario \\
+pc-med-01 (4003) & Debian XFCE & 10.0.10.22 & 1~Go & Poste médecin, activité de référence \\
+srv-ad01 (4004) & Windows Server 2025 & 10.0.20.10 & 2~Go & Active Directory et DNS \\
+srv-idp01 (4005) & Debian 13 & 10.0.20.11 & 1,5~Go & Keycloak : SSO et MFA \\
+srv-mail01 (4006) & Debian 13 & 10.0.30.10 & 768~Mo & Messagerie interne et webmail \\
+srv-dpi01 (4007) & Debian 13 & 10.0.40.10 & 1,5~Go & DPI OpenEMR, patients fictifs \\
+ext-atk01 (4008) & Debian XFCE & 10.0.100.66 & 1~Go & Poste de l'attaquant simulé (internet) \\
+\midrule
+\multicolumn{3}{@{}l}{\textbf{Total}} & \textbf{$\approx$ 11,8~Go} & 13 vCPU sur 6 c\oe urs \\
+\bottomrule
+\end{longtable}
+
+\subsection{Le routeur central}
+
+\texttt{gw-routeur} est une VM Debian possédant huit interfaces, une par réseau. Il est configuré
+par le script \texttt{cyo/routeur/setup-gw-routeur.sh}, qui :
+\begin{itemize}
+\item pose l'adresse \texttt{.254} sur chaque interface interne et active le routage IPv4 ;
+\item sert le \textbf{DHCP} avec des baux fixes par nom de machine (dnsmasq) ;
+\item sert le \textbf{DNS} et transmet la zone \texttt{ch-saintpouls.local} au contrôleur de domaine ;
+\item applique la \textbf{matrice des flux} avec nftables : tout trafic entre zones est refusé par
+défaut, seuls les flux listés ci-dessous sont autorisés, et la sortie vers le \texttt{lan} est
+traduite (NAT).
+\end{itemize}
+La correspondance entre interfaces et ponts a été vérifiée par adresse MAC avant l'application.
+
+\subsection{Matrice des flux}
+
+\begin{longtable}{@{}p{2.9cm} p{3.2cm} p{2.4cm} p{5.2cm}@{}}
+\toprule
+\textbf{Source} & \textbf{Destination} & \textbf{Ports} & \textbf{Justification} \\
+\midrule
+\endhead
+Internet simulé & srv-rp01 & tcp/443 & Accès externe au DPI et au SSO (télétravail) \\
+Internet simulé & srv-mail01 & tcp/25 & Courrier entrant \\
+srv-rp01 & srv-dpi01 & tcp/443 & Publication du DPI \\
+srv-rp01 & srv-idp01 & tcp/443, 8443 & Authentification OIDC depuis l'extérieur \\
+pc-inf-01 & srv-ad01 & tous & Seul poste joint au domaine \\
+Postes cliniques & srv-dpi01 & tcp/443 & Consultation du DPI \\
+Postes cliniques & srv-idp01 & tcp/443, 8443 & Redirection OIDC du navigateur \\
+Postes cliniques & srv-mail01 & tcp/443, 587, 993 & Messagerie \\
+Postes cliniques & Internet simulé & tcp/80, 443 & Navigation web \\
+Postes admin & srv-mail01, srv-dpi01, srv-idp01 & web, messagerie & Secrétariat médical \\
+srv-dpi01 & srv-idp01 & tcp/443, 8443 & OIDC (échange de jetons) \\
+Toutes les zones & lan & tous & Mises à jour, envoi des journaux \\
+Plage du groupe (lan) & tout le jumeau & tous & Supervision (ELK, poste d'analyse) \\
+\bottomrule
+\end{longtable}
+
+%=====================================================================
+\section{Scénario d'exercice}
+
+Le scénario suit la chronologie définie dans la documentation du projet ; il est décrit ici au
+niveau fonctionnel, du point de vue de la défense.
+
+\noindent\begin{tabularx}{\linewidth}{@{}l X X@{}}
+\toprule
+\textbf{Temps} & \textbf{Événement simulé} & \textbf{Ce que la défense doit voir} \\
+\midrule
+T+0 & Un courriel piégé conduit à l'exécution d'une fausse mise à jour sur \texttt{pc-inf-01} &
+Courriel externe inhabituel, processus inconnu sur le poste \\
+T+10 & Des identifiants de session quittent le poste vers l'internet simulé &
+Flux sortant anormal depuis un poste de soins \\
+T+30 & La session SSO est réutilisée depuis l'extérieur, via \texttt{srv-rp01} &
+Même session vue depuis une nouvelle adresse \\
+T+50 & Consultation massive de dossiers fictifs dans le DPI &
+Volume d'accès anormal pour un compte \\
+T+75 & Annonce de revente, escalade direction / DPO & Décision de crise \\
+T+90 & Révocation des sessions, coupure SSO, mode dégradé, notification CNIL & Confinement \\
+T+90--150 & Réinstallation du poste, rotation des secrets, retour à la normale & Remédiation \\
+T+150--180 & Debrief : MTTD, MTTR, couverture & Analyse \\
+\bottomrule
+\end{tabularx}
+
+\medskip
+L'intérêt pédagogique tient au fait que l'attaquant simulé n'enfreint pas la segmentation : il
+réutilise des accès légitimes. La défense repose donc sur la \textbf{détection de comportements
+anormaux} dans les journaux, d'où le rôle central d'ELK.
+
+%=====================================================================
+\section{Supervision : rôle d'ELK}
+
+ELK centralise les journaux de toutes les machines et permet aux joueurs du SOC de les rechercher,
+de les visualiser et de recevoir des alertes :
+\begin{itemize}
+\item \textbf{Elasticsearch} stocke et indexe les journaux ;
+\item \textbf{Logstash} (facultatif) les normalise ; des agents peuvent aussi écrire directement ;
+\item \textbf{Kibana} est l'interface des analystes : recherches, tableaux de bord, alertes.
+\end{itemize}
+
+\textbf{Hébergement.} Avec environ 3~Go de mémoire restants, ELK ne tient pas de façon fiable à côté
+du jumeau. Trois options sont envisagées :
+\begin{enumerate}
+\item faire fixer la mémoire du Proxmox à 32~Go par un administrateur (option recommandée) ;
+\item une instance minimale (environ 3~Go, sans Logstash) sur le \texttt{lan}, en éteignant
+\texttt{pc-med-01} hors exercice ;
+\item une instance sur un Proxmox personnel, au prix d'une configuration réseau plus complexe.
+\end{enumerate}
+
+%=====================================================================
+\section{Ce qu'il reste à mettre en place}
+
+\subsection{Vue d'ensemble}
+
+\begin{longtable}{@{}l p{6.2cm} l l@{}}
+\toprule
+\textbf{\#} & \textbf{Tâche} & \textbf{Dépend de} & \textbf{État} \\
+\midrule
+\endhead
+1 & Architecture, déploiement CYO, ponts réseau & --- & \fait \\
+2 & Routeur : DHCP, DNS, filtrage & 1 & \fait \\
+3 & Active Directory et jonction de \texttt{pc-inf-01} & 2 & \encours \\
+4 & Keycloak (SSO, MFA, fédération LDAP) & 3 & \afaire \\
+5 & OpenEMR et patients fictifs & 4 & \afaire \\
+6 & Reverse proxy Nginx & 4, 5 & \afaire \\
+7 & Messagerie interne & 3 & \afaire \\
+8 & Postes utilisateurs (usage de référence) & 5, 7 & \afaire \\
+9 & Hébergement et installation d'ELK & décision mémoire & \afaire \\
+10 & Collecte des journaux & 3--9 & \afaire \\
+11 & Règles de détection et tableaux de bord & 10 & \afaire \\
+12 & Éléments simulés côté attaquant (inoffensifs) & 5--7 & \afaire \\
+13 & OpenAEV : injects et chronologie & 11, 12 & \afaire \\
+14 & Procédures de réponse et de remédiation & 4, 11 & \afaire \\
+15 & Préparation du debrief (indicateurs) & 11, 13 & \afaire \\
+16 & Sauvegarde du dépôt et documentation & --- & \afaire \\
+17 & Changement des mots de passe par défaut & 3, 4 & \afaire \\
+\bottomrule
+\end{longtable}
+
+\subsection{Détail par composant}
+
+\paragraph{3. Active Directory (\texttt{srv-ad01}, \texttt{pc-inf-01}).}
+Les scripts sont prêts dans \texttt{cyo/ad/} (syntaxe vérifiée, aucun mot de passe en clair) :
+\begin{itemize}
+\item \texttt{01-promouvoir-dc.ps1} : IP fixe \texttt{10.0.20.10}, rôles AD DS et DNS, création de la
+forêt \texttt{ch-saintpouls.local} (NetBIOS \texttt{CHSAINTPOULS}) ;
+\item \texttt{02-peupler-ad.ps1} : redirecteur DNS vers le routeur, unités d'organisation, groupes
+(\texttt{GG-Infirmiers}, \texttt{GG-Medecins}, \texttt{GG-Secretariat}, \texttt{GG-DPI-Utilisateurs},
+\texttt{GG-Admins-IT}), six comptes fictifs et le compte de service \texttt{svc-keycloak} ;
+\item \texttt{03-joindre-domaine.ps1} : vérification de la résolution DNS du domaine puis jonction
+de \texttt{pc-inf-01}.
+\end{itemize}
+Particularité : la console noVNC ne transmet ni Shift ni AltGr. Les scripts sont donc servis par
+\texttt{gw-routeur} (serveur HTTP temporaire) et récupérés par une courte amorce
+(\texttt{cyo/ad/amorce.ps1}) qui ne nécessite de taper que des lettres et quelques symboles.
+\textit{Reste à faire} : exécuter les trois scripts, vérifier l'annuaire et la jonction, puis changer
+le mot de passe de l'administrateur du domaine.
+
+\paragraph{4. Keycloak (\texttt{srv-idp01}).}
+\begin{itemize}
+\item créer le royaume \texttt{ch-saint-pouls} et brancher la fédération LDAP sur l'AD (compte
+\texttt{svc-keycloak}, base \texttt{OU=Utilisateurs,OU=CH-Saint-Pouls}) ;
+\item synchroniser les groupes et limiter l'accès au DPI aux membres de \texttt{GG-DPI-Utilisateurs} ;
+\item activer le MFA (OTP) pour les comptes soignants ;
+\item déclarer le client OIDC du DPI et régler la durée de vie des sessions ;
+\item activer l'enregistrement des événements de connexion (indispensable à la détection).
+\end{itemize}
+
+\paragraph{5. DPI OpenEMR (\texttt{srv-dpi01}).}
+\begin{itemize}
+\item installer OpenEMR sur la pile LAMP fournie par CYO ;
+\item générer un jeu de \textbf{patients entièrement fictifs} ;
+\item brancher l'authentification sur Keycloak ; OpenEMR gérant imparfaitement l'OIDC pour la
+connexion des utilisateurs, prévoir si besoin un proxy d'authentification en frontal ;
+\item activer les journaux d'audit (consultations de dossiers).
+\end{itemize}
+
+\paragraph{6. Reverse proxy (\texttt{srv-rp01}).}
+Publier le DPI et le SSO vers l'internet simulé en HTTPS (certificat auto-signé ou petite autorité de
+certification interne), avec des journaux d'accès détaillés (adresse source, utilisateur, URL).
+
+\paragraph{7. Messagerie (\texttt{srv-mail01}).}
+Postfix et Dovecot avec un webmail ; domaine \texttt{ch-saintpouls.local} ; boîtes des comptes
+fictifs ; journaux de réception conservés.
+
+\paragraph{8. Postes utilisateurs.}
+Navigateur configuré (favoris DPI et webmail, autorité de certification interne) sur
+\texttt{pc-inf-01} et \texttt{pc-med-01}, et un peu d'activité légitime pour disposer d'une
+référence lors de l'analyse.
+
+\paragraph{9--11. Supervision.}
+\begin{itemize}
+\item trancher l'hébergement d'ELK (section précédente) puis l'installer ;
+\item collecte : Sysmon et un agent Elastic sur les deux machines Windows ; agents ou Filebeat pour
+Nginx, Keycloak, OpenEMR, la messagerie, dnsmasq et nftables ;
+\item tableaux de bord par zone et règles d'alerte couvrant chaque étape du tableau de la
+section~4 (flux sortants inhabituels, réutilisation de session depuis une nouvelle adresse,
+volumes d'accès anormaux au DPI).
+\end{itemize}
+
+\paragraph{12. Éléments simulés côté attaquant.}
+Préparer, sur \texttt{ext-atk01}, les éléments nécessaires au déroulé de l'exercice (courriel
+d'hameçonnage factice, page de « mise à jour », réception des événements simulés). Ces éléments
+restent \textbf{inoffensifs} et confinés au jumeau : aucun code malveillant réel, uniquement des
+comptes et données de test.
+
+\paragraph{13. OpenAEV.}
+Héberger OpenAEV hors du Proxmox du projet (manque de mémoire), modéliser les injects de la
+chronologie T+0 $\rightarrow$ T+180 et les messages destinés aux joueurs (direction, DPO,
+communication).
+
+\paragraph{14--15. Réponse et debrief.}
+Rédiger les fiches réflexes : révocation des sessions Keycloak, réinitialisation des comptes AD,
+isolement et réinstallation de \texttt{pc-inf-01} (redéploiement CYO), modèle de notification CNIL
+sous 72~h. Préparer le calcul du MTTD, du MTTR et de la couverture de détection à partir d'ELK.
+
+\paragraph{16--17. Hygiène du projet.}
+\begin{itemize}
+\item commiter et pousser le travail (dossiers \texttt{cyo/}, \texttt{ludus/}, \texttt{rapport/}) et
+mettre à jour \texttt{architecture.md} avec la version déployée ;
+\item remplacer les mots de passe par défaut des templates et des comptes ;
+\item en option, demander la fixation de la mémoire du Proxmox à 32~Go pour héberger ELK et
+réintégrer un poste administratif.
+\end{itemize}
+
+%=====================================================================
+\section{Fichiers du dépôt}
+
+\noindent\begin{tabularx}{\linewidth}{@{}l X@{}}
+\toprule
+\textbf{Chemin} & \textbf{Contenu} \\
+\midrule
+\texttt{cyo/ch-saint-pouls.yaml} & Infrastructure CYO-Infra (9 VM, 8 réseaux) \\
+\texttt{cyo/routeur/setup-gw-routeur.sh} & Configuration du routeur (DHCP, DNS, nftables) \\
+\texttt{cyo/ad/} & Scripts de l'Active Directory et amorce \\
+\texttt{cyo/README.md} & Documentation de la version déployée \\
+\texttt{ludus/} & Version complète (20 VM) pour Ludus, conservée pour référence \\
+\texttt{rapport/} & Ce rapport \\
+\bottomrule
+\end{tabularx}
+
+\end{document}
